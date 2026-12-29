@@ -1,0 +1,381 @@
+openapi: 3.0.3
+info:
+  title: Notification Dispatch Service
+  version: 1.0.0
+  description: |
+    Queue-backed email, SMS and WhatsApp notifications from templates.
+
+    **Auth:** `Authorization: Bearer <api key>`. Operations marked *(admin)* need an admin key.
+
+    **India locale:** times are returned in IST as `{iso, display}`, dates render as DD/MM/YYYY,
+    and `money` and `number` variables use lakh/crore grouping (for example ₹1,23,456.50).
+
+    Every error uses the `Error` schema, and every response carries `X-Request-ID`.
+servers:
+  - url: http://127.0.0.1:8000
+security:
+  - bearer: []
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      security: []
+      responses:
+        "200":
+          description: Service is up
+          content: {application/json: {schema: {type: object, properties: {status: {type: string}, time: {$ref: "#/components/schemas/Time"}}}}}
+  /openapi.yaml:
+    get:
+      summary: This specification
+      security: []
+      responses:
+        "200": {description: OpenAPI document}
+  /docs:
+    get:
+      summary: Swagger UI
+      security: []
+      responses:
+        "200": {description: HTML page}
+  /v1/templates:
+    post:
+      summary: Create a template (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TemplateCreate"}
+            example:
+              name: order_confirmed
+              channel: email
+              subject: "Order {{order_id}} confirmed"
+              body: "Namaste {{name}}, we received {{amount}} on {{order_date}}."
+              variables: {order_id: string, name: string, amount: money, order_date: date}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Template"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+    get:
+      summary: List active templates
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PerPage"}
+        - {$ref: "#/components/parameters/Channel"}
+      responses:
+        "200":
+          description: A page of templates
+          content: {application/json: {schema: {type: object, required: [data, pagination], properties: {data: {type: array, items: {$ref: "#/components/schemas/Template"}}, pagination: {$ref: "#/components/schemas/Pagination"}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+  /v1/templates/{template_id}:
+    parameters:
+      - {$ref: "#/components/parameters/TemplateId"}
+    get:
+      summary: Get one template
+      responses:
+        "200": {description: Template, content: {application/json: {schema: {$ref: "#/components/schemas/Template"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    patch:
+      summary: Update a template and bump its version (admin)
+      description: Queued notifications keep the text rendered when they were created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                subject: {type: string, maxLength: 200}
+                body: {type: string, maxLength: 4000}
+                variables: {$ref: "#/components/schemas/VariableTypes"}
+                provider_template_id: {type: string, maxLength: 100, nullable: true}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/Template"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Deactivate a template (admin)
+      responses:
+        "204": {description: Deactivated}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/templates/{template_id}/preview:
+    parameters:
+      - {$ref: "#/components/parameters/TemplateId"}
+    post:
+      summary: Render a template without sending
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {variables: {type: object}}}
+            example: {variables: {order_id: KV-1001, name: Asha, amount: "123456.5", order_date: "29/12/2026"}}
+      responses:
+        "200":
+          description: Rendered text
+          content: {application/json: {schema: {type: object, properties: {subject: {type: string, nullable: true}, body: {type: string}, sms_segments: {type: integer, nullable: true}}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+  /v1/notifications:
+    post:
+      summary: Queue a notification
+      description: The channel comes from the template. Retrying with the same Idempotency-Key returns the original.
+      parameters:
+        - {in: header, name: Idempotency-Key, schema: {type: string, maxLength: 128}, example: "order-KV-1001-confirmed"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NotificationCreate"}
+            example:
+              template_id: 1
+              recipient: asha@example.com
+              variables: {order_id: KV-1001, name: Asha, amount: "123456.5", order_date: "29/12/2026"}
+      responses:
+        "200": {description: Idempotent replay of an earlier request, content: {application/json: {schema: {$ref: "#/components/schemas/Notification"}}}}
+        "202": {description: Queued, content: {application/json: {schema: {$ref: "#/components/schemas/Notification"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+    get:
+      summary: List notifications, newest first
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PerPage"}
+        - {$ref: "#/components/parameters/Channel"}
+        - {in: query, name: status, schema: {$ref: "#/components/schemas/Status"}}
+      responses:
+        "200":
+          description: A page of notifications
+          content: {application/json: {schema: {type: object, required: [data, pagination], properties: {data: {type: array, items: {$ref: "#/components/schemas/Notification"}}, pagination: {$ref: "#/components/schemas/Pagination"}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+  /v1/notifications/{notification_id}:
+    parameters:
+      - {$ref: "#/components/parameters/NotificationId"}
+    get:
+      summary: Status of one notification with its attempt history
+      responses:
+        "200": {description: Notification, content: {application/json: {schema: {$ref: "#/components/schemas/Notification"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/notifications/{notification_id}/cancel:
+    parameters:
+      - {$ref: "#/components/parameters/NotificationId"}
+    post:
+      summary: Cancel a queued or retrying notification
+      responses:
+        "200": {description: Cancelled, content: {application/json: {schema: {$ref: "#/components/schemas/Notification"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v1/dead-letters:
+    get:
+      summary: List unresolved dead letters (admin)
+      parameters:
+        - {$ref: "#/components/parameters/Page"}
+        - {$ref: "#/components/parameters/PerPage"}
+        - {$ref: "#/components/parameters/Channel"}
+      responses:
+        "200":
+          description: A page of dead letters
+          content: {application/json: {schema: {type: object, required: [data, pagination], properties: {data: {type: array, items: {$ref: "#/components/schemas/DeadLetter"}}, pagination: {$ref: "#/components/schemas/Pagination"}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+  /v1/dead-letters/{dead_letter_id}/requeue:
+    parameters:
+      - {in: path, name: dead_letter_id, required: true, schema: {type: integer}}
+    post:
+      summary: Put a dead-lettered notification back in the queue (admin)
+      responses:
+        "202": {description: Requeued, content: {application/json: {schema: {$ref: "#/components/schemas/Notification"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v1/rate-limits:
+    get:
+      summary: Current per-channel limits
+      responses:
+        "200":
+          description: Limits
+          content: {application/json: {schema: {type: object, properties: {data: {type: array, items: {$ref: "#/components/schemas/RateLimit"}}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+  /v1/rate-limits/{channel}:
+    parameters:
+      - {in: path, name: channel, required: true, schema: {$ref: "#/components/schemas/Channel"}}
+    put:
+      summary: Change a channel's limit (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [capacity, per_minute]
+              properties:
+                capacity: {type: integer, minimum: 1, maximum: 10000, description: Burst size}
+                per_minute: {type: integer, minimum: 1, maximum: 100000, description: Sustained rate}
+            example: {capacity: 1, per_minute: 12}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/RateLimit"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+  /v1/status:
+    get:
+      summary: Queue counts per channel and status
+      responses:
+        "200":
+          description: Counts
+          content: {application/json: {schema: {type: object, properties: {channels: {type: object}, total: {type: integer}, total_display: {type: string}, generated_at: {$ref: "#/components/schemas/Time"}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  parameters:
+    Page: {in: query, name: page, schema: {type: integer, minimum: 1, default: 1}}
+    PerPage: {in: query, name: per_page, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    Channel: {in: query, name: channel, schema: {$ref: "#/components/schemas/Channel"}}
+    TemplateId: {in: path, name: template_id, required: true, schema: {type: integer}}
+    NotificationId: {in: path, name: notification_id, required: true, schema: {type: integer}}
+  responses:
+    Error:
+      description: Error
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+  schemas:
+    Channel: {type: string, enum: [email, sms, whatsapp]}
+    Status: {type: string, enum: [queued, processing, retrying, sent, dead, cancelled]}
+    VariableTypes:
+      type: object
+      additionalProperties: {type: string, enum: [string, number, money, date, datetime]}
+    Time:
+      type: object
+      nullable: true
+      required: [iso, display]
+      properties:
+        iso: {type: string, example: "2026-12-29T12:55:00.000+05:30"}
+        display: {type: string, example: "29/12/2026 12:55:00 IST"}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details, request_id]
+          properties:
+            code: {type: string, example: validation_error}
+            message: {type: string}
+            details: {type: array, items: {type: object, properties: {field: {type: string}, issue: {type: string}}}}
+            request_id: {type: string}
+    Pagination:
+      type: object
+      required: [page, per_page, total, total_display, total_pages]
+      properties:
+        page: {type: integer}
+        per_page: {type: integer}
+        total: {type: integer}
+        total_display: {type: string, example: "1,23,456"}
+        total_pages: {type: integer}
+    TemplateCreate:
+      type: object
+      additionalProperties: false
+      required: [name, channel, body]
+      properties:
+        name: {type: string, pattern: "^[a-z][a-z0-9_]{2,63}$"}
+        channel: {$ref: "#/components/schemas/Channel"}
+        subject: {type: string, maxLength: 200, description: "Required for email, not allowed otherwise"}
+        body: {type: string, maxLength: 4000}
+        variables: {$ref: "#/components/schemas/VariableTypes"}
+        provider_template_id: {type: string, maxLength: 100, description: DLT or WhatsApp template id}
+    Template:
+      type: object
+      required: [id, name, channel, body, variables, version]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        channel: {$ref: "#/components/schemas/Channel"}
+        subject: {type: string, nullable: true}
+        body: {type: string}
+        variables: {$ref: "#/components/schemas/VariableTypes"}
+        provider_template_id: {type: string, nullable: true}
+        version: {type: integer}
+        created_at: {$ref: "#/components/schemas/Time"}
+        updated_at: {$ref: "#/components/schemas/Time"}
+    NotificationCreate:
+      type: object
+      additionalProperties: false
+      required: [template_id, recipient]
+      properties:
+        template_id: {type: integer, minimum: 1}
+        recipient: {type: string, description: Email address or Indian mobile number}
+        variables:
+          type: object
+          description: "money is in rupees (string preferred, at most 2 decimals); date is DD/MM/YYYY or YYYY-MM-DD"
+        send_at: {type: string, description: "'DD/MM/YYYY HH:MM' (IST) or ISO 8601 with offset"}
+        max_attempts: {type: integer, minimum: 1, maximum: 10, default: 5}
+    Notification:
+      type: object
+      required: [id, channel, recipient, status, attempts, max_attempts, body]
+      properties:
+        id: {type: integer}
+        channel: {$ref: "#/components/schemas/Channel"}
+        recipient: {type: string}
+        template_id: {type: integer}
+        template_version: {type: integer}
+        subject: {type: string, nullable: true}
+        body: {type: string}
+        status: {$ref: "#/components/schemas/Status"}
+        attempts: {type: integer}
+        max_attempts: {type: integer}
+        last_error: {type: string, nullable: true}
+        provider_message_id: {type: string, nullable: true}
+        next_attempt_at: {$ref: "#/components/schemas/Time"}
+        created_at: {$ref: "#/components/schemas/Time"}
+        sent_at: {$ref: "#/components/schemas/Time"}
+        history:
+          type: array
+          description: Only on the single-notification endpoint
+          items:
+            type: object
+            properties:
+              attempt: {type: integer}
+              outcome: {type: string, enum: [sent, transient_error, permanent_error, lease_expired]}
+              error: {type: string, nullable: true}
+              finished_at: {$ref: "#/components/schemas/Time"}
+    DeadLetter:
+      type: object
+      required: [id, notification_id, reason, error, attempts]
+      properties:
+        id: {type: integer}
+        notification_id: {type: integer}
+        channel: {$ref: "#/components/schemas/Channel"}
+        recipient: {type: string}
+        reason: {type: string, enum: [permanent_error, max_attempts_exhausted]}
+        error: {type: string}
+        attempts: {type: integer}
+        created_at: {$ref: "#/components/schemas/Time"}
+    RateLimit:
+      type: object
+      properties:
+        channel: {$ref: "#/components/schemas/Channel"}
+        capacity: {type: integer}
+        per_minute: {type: integer}
+        per_minute_display: {type: string}
